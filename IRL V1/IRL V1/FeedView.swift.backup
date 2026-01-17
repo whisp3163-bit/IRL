@@ -1,0 +1,218 @@
+//
+//  FeedView.swift
+//  IRL V1
+//
+//  Created by Runny1 on 17/01/2026.
+//
+
+import SwiftUI
+import Supabase
+
+struct Post: Identifiable {
+    let id: UUID
+    let imagePath: String
+    let caption: String?
+    let userName: String
+}
+
+struct FeedView: View {
+    @State private var posts: [Post] = []
+    @State private var isLoading: Bool = true
+    @State private var error: String? = nil
+    
+    @EnvironmentObject var appState: AppState
+    
+    var body: some View {
+        Group {
+            if isLoading {
+                VStack {
+                    Spacer()
+                    Text("Loading...")
+                        .foregroundColor(.white)
+                    Spacer()
+                }
+                .background(Color.black)
+            } else if let error = error {
+                VStack {
+                    Spacer()
+                    Text(error)
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .padding()
+                    Spacer()
+                }
+                .background(Color.black)
+            } else if posts.isEmpty {
+                VStack(spacing: 16) {
+                    Spacer()
+                    Text("Nothing here yet")
+                        .font(.title)
+                        .fontWeight(.bold)
+                        .foregroundColor(.white)
+                    Text("Be the first to post on IRL")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.7))
+                    Spacer()
+                }
+                .background(Color.black)
+            } else {
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(posts) { post in
+                            PostView(post: post)
+                                .frame(height: UIScreen.main.bounds.height)
+                        }
+                    }
+                }
+                .scrollTargetBehavior(.paging)
+                .scrollIndicators(.hidden)
+                .background(Color.black)
+            }
+        }
+        .task {
+            await loadPosts()
+        }
+    }
+    
+    private func loadPosts() async {
+        do {
+            guard let userId = try await appState.supabase.auth.session.user?.id else {
+                await MainActor.run {
+                    error = "User not authenticated"
+                    isLoading = false
+                }
+                return
+            }
+            
+            // Get user's school_id first
+            let userResponse = try await appState.supabase
+                .from("users")
+                .select("school_id")
+                .eq("id", value: userId.uuidString)
+                .single()
+                .execute()
+            
+            guard let userData = userResponse.data else {
+                await MainActor.run {
+                    error = "Could not fetch user data"
+                    isLoading = false
+                }
+                return
+            }
+            
+            let userDict = try JSONSerialization.jsonObject(with: userData) as? [String: Any]
+            guard let schoolId = userDict["school_id"] else {
+                await MainActor.run {
+                    error = "User school not found"
+                    isLoading = false
+                }
+                return
+            }
+            
+            // Fetch posts for the user's school
+            let response = try await appState.supabase
+                .from("posts")
+                .select("""
+                        id,
+                        image_path,
+                        caption,
+                        users(name)
+                    """)
+                .eq("school_id", value: schoolId)
+                .order("created_at", ascending: false)
+                .limit(20)
+                .execute()
+            
+            guard let data = response.data else {
+                await MainActor.run {
+                    error = "No data received"
+                    isLoading = false
+                }
+                return
+            }
+            
+            // Decode the response with joined user data
+            let decoder = JSONDecoder()
+            let fetchedPosts = try decoder.decode([PostResponse].self, from: data)
+            let decodedPosts = fetchedPosts.map { response in
+                Post(
+                    id: response.id,
+                    imagePath: response.image_path,
+                    caption: response.caption,
+                    userName: response.users.name
+                )
+            }
+            
+            await MainActor.run {
+                self.posts = decodedPosts
+                self.isLoading = false
+            }
+            
+        } catch {
+            await MainActor.run {
+                self.error = "Failed to load posts: \(error.localizedDescription)"
+                self.isLoading = false
+            }
+        }
+    }
+}
+
+// Helper structs for decoding the joined response
+struct PostResponse: Codable {
+    let id: UUID
+    let image_path: String
+    let caption: String?
+    let users: UserResponse
+}
+
+struct UserResponse: Codable {
+    let name: String
+}
+
+struct PostView: View {
+    let post: Post
+    
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            AsyncImage(url: imageURL) { image in
+                image
+                    .resizable()
+                    .scaledToFill()
+            } placeholder: {
+                Color.black
+            }
+
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.6)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                if let caption = post.caption {
+                    Text(caption)
+                        .font(.headline)
+                        .foregroundColor(.white)
+                }
+
+                Text(post.userName)
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.85))
+            }
+            .padding()
+        }
+        .clipped()
+    }
+    
+    private var imageURL: URL? {
+        // Generate public URL for Supabase Storage
+        // Bucket: post-images, Path: post.imagePath
+        let baseURL = "https://fmkalfzhoqtwktuwaqgo.supabase.co/storage/v1/object/public/post-images"
+        return URL(string: "\(baseURL)/\(post.imagePath)")
+    }
+}
+
+#Preview {
+    FeedView()
+        .environmentObject(AppState())
+}

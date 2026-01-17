@@ -1,0 +1,22 @@
+//
+//  Post.swift
+//  IRL V1
+//
+//  Created by Runny1 on 17/01/2026.
+//
+
+import Foundation
+
+struct Post: Identifiable, Codable {
+    let id: String
+    let imagePath: String
+    let caption: String?
+    let userName: String
+    
+    enum CodingKeys: String, CodingKey {
+        case id
+        case imagePath = "image_path"
+        case caption
+        case userName = "name"
+    }
+}

@@ -1,0 +1,307 @@
+//
+//  PostCreationView.swift
+//  IRL V1
+//
+//  Created by Runny1 on 17/01/2026.
+//
+
+import SwiftUI
+import PhotosUI
+import Supabase
+
+struct PostCreationView: View {
+    @State private var selectedImage: UIImage? = nil
+    @State private var caption: String = ""
+    @State private var isUploading: Bool = false
+    @State private var error: String? = nil
+    @State private var showingImagePicker: Bool = false
+    @State private var sourceType: UIImagePickerController.SourceType = .photoLibrary
+    
+    let onDismiss: (Bool) -> Void
+    @EnvironmentObject var appState: AppState
+    
+    init(onDismiss: @escaping (Bool) -> Void) {
+        self.onDismiss = onDismiss
+    }
+    
+    var body: some View {
+        NavigationView {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                
+                if selectedImage == nil {
+                    VStack(spacing: 40) {
+                        Text("Post to IRL")
+                            .font(.largeTitle)
+                            .fontWeight(.bold)
+                            .foregroundColor(.white)
+                        
+                        VStack(spacing: 20) {
+                            Button(action: {
+                                sourceType = .camera
+                                showingImagePicker = true
+                            }) {
+                                HStack {
+                                    Image(systemName: "camera")
+                                        .font(.title2)
+                                    Text("Camera")
+                                        .font(.headline)
+                                }
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding()
+                                .background(Color.blue)
+                                .cornerRadius(12)
+                            }
+                            
+                            Button(action: {
+                                sourceType = .photoLibrary
+                                showingImagePicker = true
+                            }) {
+                                HStack {
+                                    Image(systemName: "photo.on.rectangle")
+                                        .font(.title2)
+                                    Text("Photo Library")
+                                        .font(.headline)
+                                }
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding()
+                                .background(Color.green)
+                                .cornerRadius(12)
+                            }
+                        }
+                        .padding(.horizontal, 40)
+                        
+                        Spacer()
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        Image(uiImage: selectedImage!)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: .infinity)
+                        
+                        VStack(spacing: 16) {
+                            TextField("Add a caption...", text: $caption, axis: .vertical)
+                                .textFieldStyle(PlainTextFieldStyle())
+                                .foregroundColor(.white)
+                                .padding()
+                                .background(Color.gray.opacity(0.2))
+                                .cornerRadius(12)
+                                .lineLimit(3)
+                                .overlay(
+                                    Text("\(caption.count)/120")
+                                        .font(.caption)
+                                        .foregroundColor(.gray)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 4),
+                                    alignment: .topTrailing
+                                )
+                            
+                            if let error = error {
+                                Text(error)
+                                    .foregroundColor(.red)
+                                    .font(.caption)
+                                    .multilineTextAlignment(.center)
+                            }
+                            
+                            Button(action: {
+                                createPost()
+                            }) {
+                                HStack {
+                                    if isUploading {
+                                        ProgressView()
+                                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                            .scaleEffect(0.8)
+                                    }
+                                    Text(isUploading ? "Posting..." : "Post")
+                                        .font(.headline)
+                                        .fontWeight(.bold)
+                                }
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding()
+                                .background(isUploading ? Color.gray : Color.blue)
+                                .cornerRadius(12)
+                            }
+                            .disabled(isUploading || caption.count > 120)
+                        }
+                        .padding()
+                    }
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Cancel") {
+                        onDismiss(false)
+                    }
+                    .foregroundColor(.white)
+                }
+            }
+        }
+        .sheet(isPresented: $showingImagePicker) {
+            ImagePicker(image: $selectedImage, sourceType: sourceType)
+        }
+    }
+    
+    private func createPost() {
+        guard selectedImage != nil else { return }
+        
+        isUploading = true
+        error = nil
+        
+        Task {
+            do {
+                let postId = UUID()
+                let userId = try await appState.supabase.auth.session.user?.id
+                guard let userId = userId else {
+                    await MainActor.run {
+                        error = "User not authenticated"
+                        isUploading = false
+                    }
+                    return
+                }
+                
+                // Get user's school_id
+                let userResponse = try await appState.supabase
+                    .from("users")
+                    .select("school_id")
+                    .eq("id", value: userId.uuidString)
+                    .single()
+                    .execute()
+                
+                guard let userData = userResponse.data else {
+                    await MainActor.run {
+                        error = "Could not fetch user data"
+                        isUploading = false
+                    }
+                    return
+                }
+                
+                let userDict = try JSONSerialization.jsonObject(with: userData) as? [String: Any]
+                guard let schoolId = userDict["school_id"] else {
+                    await MainActor.run {
+                        error = "User school not found"
+                        isUploading = false
+                    }
+                    return
+                }
+                
+                // Process image off main thread
+                let imageData = try await processImage(selectedImage!)
+                
+                // Build storage path
+                let imagePath = "\(userId.uuidString)/\(postId.uuidString).jpg"
+                
+                // Upload to Supabase Storage
+                try await appState.supabase.storage
+                    .from("post-images")
+                    .upload(path: imagePath, data: imageData, options: FileOptions(contentType: "image/jpeg"))
+                
+                // Insert into posts table
+                let finalCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : caption
+                try await appState.supabase
+                    .from("posts")
+                    .insert([
+                        "id": postId.uuidString,
+                        "user_id": userId.uuidString,
+                        "school_id": schoolId,
+                        "image_path": imagePath,
+                        "caption": finalCaption as Any
+                    ])
+                    .execute()
+                
+                await MainActor.run {
+                    onDismiss(true)
+                }
+                
+            } catch {
+                await MainActor.run {
+                    self.error = "Failed to create post: \(error.localizedDescription)"
+                }
+            }
+            
+            await MainActor.run {
+                isUploading = false
+            }
+        }
+    }
+    
+    private func processImage(_ image: UIImage) async throws -> Data {
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                // Resize image to max width 1080px
+                let maxSize: CGFloat = 1080
+                let originalSize = image.size
+                let aspectRatio = originalSize.height / originalSize.width
+                
+                let newSize: CGSize
+                if originalSize.width > maxSize {
+                    newSize = CGSize(width: maxSize, height: maxSize * aspectRatio)
+                } else {
+                    newSize = originalSize
+                }
+                
+                UIGraphicsBeginImageContextWithOptions(newSize, false, 0.0)
+                image.draw(in: CGRect(origin: .zero, size: newSize))
+                let resizedImage = UIGraphicsGetImageFromCurrentImageContext()
+                UIGraphicsEndImageContext()
+                
+                guard let finalImage = resizedImage,
+                      let imageData = finalImage.jpegData(compressionQuality: 0.85) else {
+                    continuation.resume(throwing: NSError(domain: "ImageProcessing", code: -1, userInfo: [NSLocalizedDescriptionKey: "Failed to process image"]))
+                    return
+                }
+                
+                continuation.resume(returning: imageData)
+            }
+        }
+    }
+}
+
+struct ImagePicker: UIViewControllerRepresentable {
+    @Binding var image: UIImage?
+    @Environment(\.presentationMode) var presentationMode
+    let sourceType: UIImagePickerController.SourceType
+    
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.delegate = context.coordinator
+        picker.sourceType = sourceType
+        return picker
+    }
+    
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+    
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+    
+    class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: ImagePicker
+        
+        init(_ parent: ImagePicker) {
+            self.parent = parent
+        }
+        
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey : Any]) {
+            if let image = info[.originalImage] as? UIImage {
+                parent.image = image
+            }
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+        
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+    }
+}
+
+#Preview {
+    PostCreationView { success in
+        print("Success: \(success)")
+    }
+    .environmentObject(AppState())
+}

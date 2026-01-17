@@ -1,0 +1,57 @@
+//
+//  PostView.swift
+//  IRL V1
+//
+//  Created by Runny1 on 17/01/2026.
+//
+
+import SwiftUI
+
+struct PostView: View {
+    let post: Post
+    
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            AsyncImage(url: imageURL) { image in
+                image
+                    .resizable()
+                    .scaledToFill()
+            } placeholder: {
+                Color.black
+            }
+
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.6)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                if let caption = post.caption {
+                    Text(caption)
+                        .font(.headline)
+                        .foregroundColor(.white)
+                }
+
+                Text(post.userName)
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.85))
+            }
+            .padding()
+        }
+        .clipped()
+    }
+    
+    private var imageURL: URL {
+        URL(string: "https://fmkalfzhoqtwktuwaqgo.supabase.co/storage/v1/object/public/post-images/\(post.imagePath)")!
+    }
+}
+
+#Preview {
+    PostView(post: Post(
+        id: "1",
+        imagePath: "test.jpg",
+        caption: "Test caption",
+        userName: "Test User"
+    ))
+}
